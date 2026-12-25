@@ -1,0 +1,13 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DebugType>embedded</DebugType>
+    <Deterministic>true</Deterministic>
+    <Version>1.0.0</Version>
+    <Company>PmxStudio</Company>
+    <Product>PmxStudio — Modern PMX Viewer &amp; Editor</Product>
+  </PropertyGroup>
+</Project>
