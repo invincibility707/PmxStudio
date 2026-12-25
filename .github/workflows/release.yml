@@ -1,0 +1,104 @@
+name: Build & Publish Portable Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag name (e.g. v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 10 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore PmxStudio.sln
+
+      - name: Run automated tests
+        run: dotnet test tests/PmxStudio.Core.Tests/PmxStudio.Core.Tests.csproj --no-restore -c Release
+
+      - name: Publish self-contained single-file PmxStudio.exe
+        run: >
+          dotnet publish src/PmxStudio.App/PmxStudio.App.csproj
+          --no-restore
+          -c Release
+          -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:EnableCompressionInSingleFile=true
+          -o publish
+
+      - name: Pack portable ZIP & compute SHA-256
+        id: pack
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          $pkgName = "PmxStudio-$tag-win-x64"
+          $stage = Join-Path "release" $pkgName
+          $zipPath = Join-Path "release" "$pkgName.zip"
+
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "publish/PmxStudio.exe" $stage
+          Copy-Item "README.md" $stage
+          Copy-Item "LICENSE" $stage
+
+          $exeHash = (Get-FileHash (Join-Path $stage "PmxStudio.exe") -Algorithm SHA256).Hash
+          Set-Content (Join-Path $stage "SHA256.txt") -Value "$exeHash  PmxStudio.exe" -Encoding UTF8
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          [System.IO.Compression.ZipFile]::CreateFromDirectory(
+            (Resolve-Path $stage).Path,
+            (Join-Path (Resolve-Path "release").Path "$pkgName.zip"),
+            [System.IO.Compression.CompressionLevel]::Optimal,
+            $true)
+
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+
+          @"
+          ## PmxStudio $tag — Windows 解压即用便携版
+
+          面向 Windows 64 位的现代高性能 PMX 2.0/2.1 查看与编辑器（.NET 10 + WPF 暗色流体 UI + Direct3D 11 + 纯 C# SIMD 物理引擎）。
+
+          ### 使用方式（解压即用，免安装任何运行库）
+          1. 下载下方附件 ``$pkgName.zip`` 并解压至任意目录。
+          2. 双击 ``PmxStudio.exe`` 启动，或直接拖入 ``.pmx`` 模型 / ``.vmd`` 动作文件打开。
+          3. 无需安装 .NET Runtime、DirectX 9 或 Visual C++ 运行库。
+
+          ### 核心特性
+          - **原生 Direct3D 11 渲染**：4x MSAA、GPU 硬件蒙皮（BDEF1/2/4/SDEF/QDEF）、MMD Toon 阶梯着色（内嵌 10 套标准 Toon）、Sphere 球面贴图、描边 Edge、2048×2048 PCF 软阴影、异步并行 Magic-Byte 贴图解码。
+          - **100% 无损 PMX 2.0/2.1 读写**：完整保留全部扩展字段，支持智能版本保存与原子写盘。
+          - **现代一体化工作台（支持拆出双屏副视口）**：9 大类面板（虚拟化顶点表、材质缩略图/显隐/批量改/透明度滑条、骨骼层级树、实时表情滑条、刚体 16 组碰撞掩码矩阵）、查看模式左/右键顺滑旋转与悬停滚轮缩放、PE/Blender 双键位切换、交互式权重笔刷、TransformView（FK/IK/付与亲/VMD/防炸模 SIMD 物理/姿态烘焙）。
+          - **高频改模与安全保护**：差量命令式 200 步撤销重做历史树、自动防崩备份、一键删件并清理孤立点、选区分离材质、X 轴对称镜像、跨模型权重转移、一键模型体检修复。
+
+          ### SHA-256 校验值
+          - ``$pkgName.zip``: ``$zipHash``
+          - ``PmxStudio.exe``: ``$exeHash``
+          "@ | Set-Content "release/RELEASE_NOTES.md" -Encoding UTF8
+
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "zip=$zipPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.pack.outputs.tag }}"
+          $zip = "${{ steps.pack.outputs.zip }}"
+          gh release delete $tag --yes 2>$null
+          gh release create $tag "$zip" --title "PmxStudio $tag (Windows x64 解压即用便携版)" --notes-file "release/RELEASE_NOTES.md"
